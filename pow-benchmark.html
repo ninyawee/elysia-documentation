@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>PoW Benchmark - Arona Style</title>
+    <style>
+        body {
+            font-family: system-ui;
+            max-width: 800px;
+            margin: 40px auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .result {
+            background: white;
+            padding: 15px;
+            margin: 10px 0;
+            border-radius: 8px;
+            border-left: 4px solid #3b82f6;
+        }
+        .running { border-left-color: #f59e0b; }
+        .success { border-left-color: #10b981; }
+        button {
+            background: #3b82f6;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        button:hover { background: #2563eb; }
+        button:disabled { background: #9ca3af; cursor: not-allowed; }
+        h1 { color: #1f2937; }
+        .info { background: #fef3c7; padding: 15px; border-radius: 8px; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+    <h1>🔨 Arona PoW Benchmark</h1>
+
+    <div class="info">
+        <strong>Testing the same SHA-256 PoW algorithm used in Arona</strong><br>
+        This benchmark runs in your browser to measure actual performance on your device.
+    </div>
+
+    <button onclick="runBenchmarks()" id="runBtn">Run Benchmark</button>
+    <button onclick="clearResults()" id="clearBtn">Clear Results</button>
+
+    <div id="results"></div>
+
+    <script>
+        async function sha256Hex(str) {
+            const buf = await crypto.subtle.digest(
+                'SHA-256',
+                new TextEncoder().encode(str)
+            );
+            return Array.from(new Uint8Array(buf))
+                .map((b) => b.toString(16).padStart(2, '0'))
+                .join('');
+        }
+
+        async function solvePoW(nonce, bits) {
+            const target = '0'.repeat(bits / 4);
+            const startTime = performance.now();
+
+            let i = 0;
+            while (true) {
+                const input = `${nonce}:${i}`;
+                const hash = await sha256Hex(input);
+
+                if (hash.startsWith(target)) {
+                    const elapsed = performance.now() - startTime;
+                    return {
+                        suffix: i.toString(),
+                        attempts: i + 1,
+                        time: elapsed,
+                        hash
+                    };
+                }
+
+                i++;
+            }
+        }
+
+        async function runBenchmarks() {
+            const btn = document.getElementById('runBtn');
+            btn.disabled = true;
+
+            const difficulties = [
+                { bits: 8, desc: "Very Easy (testing)" },
+                { bits: 12, desc: "Easy" },
+                { bits: 16, desc: "Medium (likely production)" },
+                { bits: 20, desc: "Hard" },
+                { bits: 24, desc: "Very Hard (expensive)" }
+            ];
+
+            for (const { bits, desc } of difficulties) {
+                const resultId = `result-${bits}`;
+                const resultDiv = document.createElement('div');
+                resultDiv.id = resultId;
+                resultDiv.className = 'result running';
+                resultDiv.innerHTML = `
+                    <strong>${bits} bits - ${desc}</strong><br>
+                    <em>Solving... (Target: ${'0'.repeat(bits / 4)})</em>
+                `;
+                document.getElementById('results').appendChild(resultDiv);
+
+                // Give UI time to update
+                await new Promise(r => setTimeout(r, 100));
+
+                try {
+                    const nonce = `test-${Math.random().toString(36).substring(7)}`;
+                    const result = await solvePoW(nonce, bits);
+
+                    const hashesPerSec = (result.attempts / (result.time / 1000)).toFixed(0);
+                    const cpuCost = estimateCPUCost(result.time);
+
+                    resultDiv.className = 'result success';
+                    resultDiv.innerHTML = `
+                        <strong>${bits} bits - ${desc}</strong><br>
+                        ⏱️ Time: <strong>${result.time.toFixed(2)}ms</strong><br>
+                        🔢 Attempts: <strong>${result.attempts.toLocaleString()}</strong><br>
+                        ⚡ Speed: <strong>${hashesPerSec.toLocaleString()} H/s</strong><br>
+                        💰 CPU Cost: <strong>${cpuCost}</strong><br>
+                        🔐 Solution: ${nonce}:${result.suffix} → ${result.hash.substring(0, 16)}...
+                    `;
+                } catch (error) {
+                    resultDiv.className = 'result';
+                    resultDiv.innerHTML = `
+                        <strong>${bits} bits - ${desc}</strong><br>
+                        ❌ Error: ${error.message}
+                    `;
+                }
+            }
+
+            btn.disabled = false;
+        }
+
+        function estimateCPUCost(timeMs) {
+            // Rough estimates for user experience
+            if (timeMs < 100) return "Negligible ⚡";
+            if (timeMs < 500) return "Very Low 🟢";
+            if (timeMs < 2000) return "Low 🟡";
+            if (timeMs < 10000) return "Medium 🟠";
+            if (timeMs < 60000) return "High 🔴";
+            return "Very High ⚠️";
+        }
+
+        function clearResults() {
+            document.getElementById('results').innerHTML = '';
+        }
+
+        // Show device info
+        const info = `
+            <div class="info">
+                <strong>Your Device:</strong><br>
+                CPU Cores: ${navigator.hardwareConcurrency || 'Unknown'}<br>
+                User Agent: ${navigator.userAgent.match(/\(([^)]+)\)/)?.[1] || 'Unknown'}
+            </div>
+        `;
+        document.body.insertAdjacentHTML('afterbegin', info);
+    </script>
+</body>
+</html>
