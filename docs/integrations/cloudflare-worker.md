@@ -24,18 +24,48 @@ Elysia now supports Cloudflare Worker with an **experimental** Cloudflare Worker
 wrangler init elysia-on-cloudflare
 ```
 
-2. Then add Cloudflare Adapter to your Elysia app, and make sure to call `.compile()` before exporting the app.
+2. Create your Elysia app with the following pattern to access Cloudflare Worker bindings (environment variables, KV, R2, D1, etc.):
+
 ```ts
 import { Elysia } from 'elysia'
-import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker' // [!code ++]
+import type { ExecutionContext } from '@cloudflare/workers-types' // [!code ++]
 
-export default new Elysia({
-	adapter: CloudflareAdapter // [!code ++]
-})
-	.get('/', () => 'Hello Cloudflare Worker!')
-	// This is required to make Elysia work on Cloudflare Worker
-	.compile() // [!code ++]
+// Define your environment variables interface // [!code ++]
+interface Env { // [!code ++]
+	SUPABASE_URL: string // [!code ++]
+	LINE_CHANNEL_SECRET: string // [!code ++]
+	// Add your Workers bindings here (KV, R2, D1, etc.) // [!code ++]
+} // [!code ++]
+
+// Create your Elysia app with aot: false // [!code ++]
+const app = new Elysia({ aot: false }) // [!code ++]
+	.get('/', (ctx) => { // [!code ++]
+		// Access environment variables via ctx.env // [!code ++]
+		return `Hello from ${ctx.env.SUPABASE_URL}` // [!code ++]
+	}) // [!code ++]
+	.post('/webhook', (ctx) => { // [!code ++]
+		// Access all Cloudflare bindings // [!code ++]
+		console.log(ctx.env, ctx.ctx) // [!code ++]
+		return { status: 'ok' } // [!code ++]
+	}) // [!code ++]
+
+// Export using fetch handler with .decorate() // [!code ++]
+export default { // [!code ++]
+	fetch(request: Request, env: Env, ctx: ExecutionContext) { // [!code ++]
+		return app.decorate({ env, ctx }).handle(request) // [!code ++]
+	} // [!code ++]
+} // [!code ++]
 ```
+
+::: danger Critical: Using `.decorate()` with Cloudflare Workers
+Elysia does **NOT** automatically inject Cloudflare's `env` and `ctx` bindings. You **must** use the `.decorate()` pattern shown above, otherwise `ctx.env` and `ctx.ctx` will be `undefined`.
+
+**Requirements:**
+- Set `aot: false` to disable Ahead-of-Time compilation (prevents EvalError)
+- Export a `fetch` function that calls `.decorate({ env, ctx })`
+- Use TypeScript interfaces for type safety
+- Define environment variables in `wrangler.toml`
+:::
 
 3. Make sure to have `compatibility_date` set to at least `2025-06-01` in your wrangler config
 
@@ -66,6 +96,82 @@ wrangler dev
 This should start a development server at `http://localhost:8787`
 
 You don't need a `nodejs_compat` flag as Elysia doesn't use any Node.js built-in modules (or the ones we use don't support Cloudflare Worker yet).
+
+## Troubleshooting
+
+### `TypeError: Cannot read properties of undefined (reading 'VARIABLE_NAME')`
+
+This error means `ctx.env` is undefined. Make sure you:
+
+1. Used the `.decorate({ env, ctx })` export pattern as shown in the primary example
+2. Set `aot: false` in Elysia config
+3. Defined environment variables in `wrangler.toml` or `.dev.vars`
+4. Named your bindings correctly in your TypeScript interface
+
+**Example `.dev.vars` file for local development:**
+```bash
+SUPABASE_URL=https://your-project.supabase.co
+LINE_CHANNEL_SECRET=your-secret-here
+```
+
+**Example `wrangler.toml` configuration:**
+```toml
+[vars]
+SUPABASE_URL = "https://your-project.supabase.co"
+```
+
+### `EvalError: Code generation from strings disallowed`
+
+This error occurs when using Ahead-of-Time compilation without the proper compatibility flag. Set `aot: false` in your Elysia constructor:
+
+```ts
+const app = new Elysia({ aot: false })
+```
+
+Alternatively, ensure your `compatibility_date` is set to at least `2025-06-01` in `wrangler.toml` to enable function compilation during startup.
+
+### `TypeError: Body has already been used`
+
+If you need to read the request body multiple times (e.g., for signature verification), check if Elysia already parsed it:
+
+```ts
+.post('/webhook', async (ctx) => {
+	let body: string
+
+	// Check if body was already parsed by Elysia
+	if (ctx.body !== undefined) {
+		body = JSON.stringify(ctx.body)
+	} else {
+		body = await ctx.request.text()
+	}
+
+	// Now you can use the body string for verification
+	const isValid = verifySignature(body, ctx.request.headers.get('signature'))
+
+	return { status: 'ok' }
+})
+```
+
+### `Cannot access 'ctx.env' or 'ctx.ctx'`
+
+If you're using the `CloudflareAdapter` with `.compile()` but cannot access `ctx.env`, switch to the `.decorate()` pattern:
+
+```ts
+// ❌ This won't inject bindings into ctx
+export default new Elysia({ adapter: CloudflareAdapter })
+	.get('/', (ctx) => ctx.env.VARIABLE) // undefined!
+	.compile()
+
+// ✅ Use .decorate() to inject bindings
+const app = new Elysia({ aot: false })
+	.get('/', (ctx) => ctx.env.VARIABLE) // works!
+
+export default {
+	fetch(request: Request, env: Env, ctx: ExecutionContext) {
+		return app.decorate({ env, ctx }).handle(request)
+	}
+}
+```
 
 ## Limitations
 Here are some known limitations of using Elysia on Cloudflare Worker:
@@ -129,7 +235,8 @@ Then you should be able to access your static file from the following path:
 - **http://localhost:8787/static/mika.webp**
 
 ## Binding
-You can use a Cloudflare Workers binding by importing env from `cloudflare:workers`.
+
+The primary way to access Cloudflare Worker bindings is using the `.decorate()` pattern shown above. However, there's an **alternative approach** using `cloudflare:workers` import with `CloudflareAdapter`:
 
 ```ts
 import { Elysia } from 'elysia'
@@ -139,9 +246,13 @@ import { env } from 'cloudflare:workers' // [!code ++]
 export default new Elysia({
 	adapter: CloudflareAdapter
 })
-	.get('/', () => `Hello ${await env.KV.get('my-key')}`) // [!code ++]
+	.get('/', async () => `Hello ${await env.KV.get('my-key')}`) // [!code ++]
 	.compile()
 ```
+
+::: warning Note
+The `cloudflare:workers` import requires proper bundler support and may not work in all environments. If you encounter issues accessing `ctx.env` or `ctx.ctx`, use the `.decorate()` pattern instead.
+:::
 
 See [Cloudflare Workers: Binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/#importing-env-as-a-global) for more information about binding.
 
