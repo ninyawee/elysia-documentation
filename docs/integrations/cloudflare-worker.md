@@ -24,6 +24,11 @@ Elysia now supports Cloudflare Worker with an **experimental** Cloudflare Worker
 wrangler init elysia-on-cloudflare
 ```
 
+When prompted, answer:
+- **Would you like to use TypeScript?** → Yes (recommended)
+- **Would you like to use git for version control?** → Yes (if you want git)
+- **Would you like to deploy your Worker?** → No (deploy later after setup)
+
 2. Create your Elysia app with the following pattern to access Cloudflare Worker bindings (environment variables, KV, R2, D1, etc.):
 
 ```ts
@@ -37,8 +42,8 @@ interface Env { // [!code ++]
 	// Add your Workers bindings here (KV, R2, D1, etc.) // [!code ++]
 } // [!code ++]
 
-// Create your Elysia app with aot: false // [!code ++]
-const app = new Elysia({ aot: false }) // [!code ++]
+// Create your Elysia app and compile it // [!code ++]
+const app = new Elysia() // [!code ++]
 	.get('/', (ctx) => { // [!code ++]
 		// Access environment variables via ctx.env // [!code ++]
 		return `Hello from ${ctx.env.SUPABASE_URL}` // [!code ++]
@@ -48,6 +53,7 @@ const app = new Elysia({ aot: false }) // [!code ++]
 		console.log(ctx.env, ctx.ctx) // [!code ++]
 		return { status: 'ok' } // [!code ++]
 	}) // [!code ++]
+	.compile() // [!code ++]
 
 // Export using fetch handler with .decorate() // [!code ++]
 export default { // [!code ++]
@@ -61,10 +67,12 @@ export default { // [!code ++]
 Elysia does **NOT** automatically inject Cloudflare's `env` and `ctx` bindings. You **must** use the `.decorate()` pattern shown above, otherwise `ctx.env` and `ctx.ctx` will be `undefined`.
 
 **Requirements:**
-- Set `aot: false` to disable Ahead-of-Time compilation (prevents EvalError)
+- Call `.compile()` at the end of your Elysia chain (or use `aot: false` - both are interchangeable)
 - Export a `fetch` function that calls `.decorate({ env, ctx })`
 - Use TypeScript interfaces for type safety
 - Define environment variables in `wrangler.toml`
+
+**Note:** Using `.compile()` or setting `aot: false` both disable Ahead-of-Time compilation to prevent EvalError in Cloudflare Workers.
 :::
 
 3. Make sure to have `compatibility_date` set to at least `2025-06-01` in your wrangler config
@@ -104,7 +112,7 @@ You don't need a `nodejs_compat` flag as Elysia doesn't use any Node.js built-in
 This error means `ctx.env` is undefined. Make sure you:
 
 1. Used the `.decorate({ env, ctx })` export pattern as shown in the primary example
-2. Set `aot: false` in Elysia config
+2. Called `.compile()` at the end of your Elysia chain (or set `aot: false` in config - both work)
 3. Defined environment variables in `wrangler.toml` or `.dev.vars`
 4. Named your bindings correctly in your TypeScript interface
 
@@ -122,13 +130,24 @@ SUPABASE_URL = "https://your-project.supabase.co"
 
 ### `EvalError: Code generation from strings disallowed`
 
-This error occurs when using Ahead-of-Time compilation without the proper compatibility flag. Set `aot: false` in your Elysia constructor:
+This error occurs when using Ahead-of-Time compilation without proper configuration. You can fix this in two ways:
 
+**Option 1: Use `.compile()` (recommended)**
 ```ts
-const app = new Elysia({ aot: false })
+const app = new Elysia()
+	.get('/', () => 'Hello')
+	.compile() // Add this at the end
 ```
 
-Alternatively, ensure your `compatibility_date` is set to at least `2025-06-01` in `wrangler.toml` to enable function compilation during startup.
+**Option 2: Set `aot: false`**
+```ts
+const app = new Elysia({ aot: false })
+	.get('/', () => 'Hello')
+```
+
+Both options are **interchangeable** and disable Ahead-of-Time compilation to work around Cloudflare Workers restrictions.
+
+Alternatively, ensure your `compatibility_date` is set to at least `2025-06-01` in `wrangler.toml` to enable function compilation during startup (this allows AoT to work).
 
 ### `TypeError: Body has already been used`
 
@@ -163,8 +182,9 @@ export default new Elysia({ adapter: CloudflareAdapter })
 	.compile()
 
 // ✅ Use .decorate() to inject bindings
-const app = new Elysia({ aot: false })
+const app = new Elysia()
 	.get('/', (ctx) => ctx.env.VARIABLE) // works!
+	.compile()
 
 export default {
 	fetch(request: Request, env: Env, ctx: ExecutionContext) {
@@ -172,6 +192,8 @@ export default {
 	}
 }
 ```
+
+**Note:** You can also use `new Elysia({ aot: false })` instead of `.compile()` - both are interchangeable.
 
 ## Limitations
 Here are some known limitations of using Elysia on Cloudflare Worker:
